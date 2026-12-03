@@ -17,7 +17,26 @@ O primeiro build leva uns 3 minutos. Depois disso:
 | `postgres` | Banco do CRM (`crm`) e do OpenFGA (`openfga`) | `localhost:5432` (usuário/senha `crm`) |
 | `openfga` | Serviço de autorização | `http://localhost:8080` |
 | `lgtm` | Grafana com Tempo (traces), Prometheus (métricas) e Loki (logs) | `http://localhost:3000` |
-| `seed` | Gera os dados e as permissões, depois sai | — |
+| `seed` | Gera os dados e as permissões, depois sai (não faz nada se os dados já existem) | — |
+| `search-api` | API de busca: Postgres + uma checagem no OpenFGA por registro | `http://localhost:8001/search` |
+
+Para recriar tudo do zero: `docker compose down -v && docker compose up -d --build`.
+
+### Testar a API de busca
+
+```bash
+curl -s localhost:8001/search -H 'content-type: application/json' \
+  -d '{"user_id":"u01","kind":"negocio","stage":"proposta","city":"Curitiba","limit":3}'
+```
+
+Filtros opcionais: `text` (procura no título, na empresa e nas notas), `kind` (`conta`, `contato` ou `negocio`), `stage`, `city`, `min_amount` e `limit` (padrão 10, máximo 50). A resposta traz os registros permitidos e `total_visible`.
+
+### Onde ver a telemetria
+
+No Grafana (`http://localhost:3000`), menu **Explore**:
+- **Tempo**: traces. Busque pelo serviço `search-api` ou pelo trace id.
+- **Loki**: logs (`{service_name="search-api"}`). Cada linha traz `trace_id` e `span_id`, e no terminal a linha começa com `trace_id=...`.
+- **Prometheus**: métricas `authz_check_duration_seconds`, `search_candidates`, `db_client_operation_duration_seconds` e `http_server_request_duration_seconds`.
 
 ## Dados (sintéticos e determinísticos)
 

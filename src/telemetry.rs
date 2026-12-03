@@ -1,0 +1,126 @@
+//! Configuração do OpenTelemetry, igual em todos os serviços.
+//!
+//! O código instrumenta com a biblioteca `tracing` (spans e eventos como `info!`) e com
+//! instrumentos de métrica do OpenTelemetry. Esta função liga tudo aos três sinais:
+//!
+//! - Traces:  cada span do `tracing` vira um span OTel (camada tracing-opentelemetry).
+//! - Logs:    cada evento do `tracing` vira um log OTel (camada appender-tracing). Como a camada
+//!            de traces ativa o contexto do span em que o código está, cada log sai com o
+//!            trace_id e o span_id dele. No terminal, cada linha também começa com o trace_id.
+//! - Métricas: instrumentos criados com `opentelemetry::global::meter(...)`, enviados a cada
+//!            OTEL_METRIC_EXPORT_INTERVAL milissegundos.
+//!
+//! Tudo vai por OTLP/HTTP para OTEL_EXPORTER_OTLP_ENDPOINT (no compose, o container `lgtm`).
+
+use anyhow::Result;
+use axum::http::HeaderMap;
+use opentelemetry::trace::{TraceContextExt, TraceId, TracerProvider as _};
+use opentelemetry::{Context, global};
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+use opentelemetry_http::{HeaderExtractor, HeaderInjector};
+use opentelemetry_otlp::{LogExporter, MetricExporter, SpanExporter};
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::logs::SdkLoggerProvider;
+use opentelemetry_sdk::metrics::SdkMeterProvider;
+use opentelemetry_sdk::propagation::TraceContextPropagator;
+use opentelemetry_sdk::trace::SdkTracerProvider;
+use tracing::{Event, Subscriber};
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer, filter::filter_fn};
+
+/// Guarda os provedores. Ao sair de `main`, o `Drop` envia o que ainda está na fila.
+pub struct Telemetry {
+    tracer: SdkTracerProvider,
+    meter: SdkMeterProvider,
+    logger: SdkLoggerProvider,
+}
+
+pub fn init(service_name: &'static str) -> Result<Telemetry> {
+    let resource = Resource::builder().with_service_name(service_name).build();
+
+    let tracer = SdkTracerProvider::builder()
+        .with_batch_exporter(SpanExporter::builder().with_http().build()?)
+        .with_resource(resource.clone())
+        .build();
+    let meter = SdkMeterProvider::builder()
+        .with_periodic_exporter(MetricExporter::builder().with_http().build()?)
+        .with_resource(resource.clone())
+        .build();
+    let logger = SdkLoggerProvider::builder()
+        .with_batch_exporter(LogExporter::builder().with_http().build()?)
+        .with_resource(resource)
+        .build();
+
+    // W3C Trace Context: é o cabeçalho `traceparent` que leva o trace de um serviço ao outro.
+    global::set_text_map_propagator(TraceContextPropagator::new());
+    global::set_meter_provider(meter.clone());
+
+    // Os logs do próprio OpenTelemetry vão só para o terminal: exportá-los por OTLP
+    // poderia criar um laço (exportar um log gera outro log).
+    let otel_logs = OpenTelemetryTracingBridge::new(&logger)
+        .with_filter(filter_fn(|meta| !meta.target().starts_with("opentelemetry")));
+
+    tracing_subscriber::registry()
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(tracing_opentelemetry::layer().with_tracer(tracer.tracer(service_name)))
+        .with(otel_logs)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .event_format(WithTraceId(tracing_subscriber::fmt::format().with_ansi(false))),
+        )
+        .init();
+
+    Ok(Telemetry { tracer, meter, logger })
+}
+
+impl Drop for Telemetry {
+    fn drop(&mut self) {
+        let _ = self.tracer.shutdown();
+        let _ = self.meter.shutdown();
+        let _ = self.logger.shutdown();
+    }
+}
+
+/// Lado de quem recebe a chamada: lê o `traceparent` dos cabeçalhos HTTP.
+/// O span do servidor usa isso como pai, e o trace continua o mesmo do chamador.
+pub fn extract_context(headers: &HeaderMap) -> Context {
+    global::get_text_map_propagator(|p| p.extract(&HeaderExtractor(headers)))
+}
+
+/// Lado de quem chama: escreve o `traceparent` do span atual nos cabeçalhos HTTP.
+pub fn inject_context(cx: &Context, headers: &mut HeaderMap) {
+    global::get_text_map_propagator(|p| p.inject_context(cx, &mut HeaderInjector(headers)));
+}
+
+/// Formato do terminal: o formato padrão do `tracing`, com `trace_id=...` no início da linha.
+struct WithTraceId<F>(F);
+
+impl<S, N, F> FormatEvent<S, N> for WithTraceId<F>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+    F: FormatEvent<S, N>,
+{
+    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> std::fmt::Result {
+        let trace_id = Context::map_current(|cx| cx.span().span_context().trace_id());
+        if trace_id != TraceId::INVALID {
+            write!(writer, "trace_id={trace_id} ")?;
+        }
+        self.0.format_event(ctx, writer, event)
+    }
+}
+
+/// Espera Ctrl+C ou SIGTERM (o `docker stop`), para o servidor encerrar sem perder telemetria.
+pub async fn shutdown_signal() {
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("instalando handler de SIGTERM");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {},
+        _ = sigterm.recv() => {},
+    }
+}

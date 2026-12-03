@@ -5,12 +5,26 @@ edition = "2024"
 publish = false
 
 # Um pacote só, com um binário por peça em src/bin/:
-#   seed.rs  -> gera os dados (Postgres) e as permissões (OpenFGA)
-# (search-api, agent e loadgen entram nas próximas fases)
+#   seed.rs        -> gera os dados (Postgres) e as permissões (OpenFGA)
+#   search-api.rs  -> API de busca: Postgres + checagem de permissão no OpenFGA
+# e uma biblioteca (src/lib.rs) com o que é comum, como a configuração do OpenTelemetry.
+# (agent e loadgen entram nas próximas fases)
 
 [dependencies]
 anyhow = "1"
+axum = "0.8"
 reqwest = { version = "0.13", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+
+# Telemetria
+opentelemetry = "0.33"
+opentelemetry_sdk = "0.33"
+opentelemetry-otlp = "0.33"
+opentelemetry-appender-tracing = "0.33"
+opentelemetry-http = "0.33"
+tracing = "0.1"
+tracing-opentelemetry = "0.34"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

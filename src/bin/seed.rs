@@ -8,10 +8,12 @@
 //!
 //! Os dados são determinísticos (semente fixa): rodar de novo gera exatamente os
 //! mesmos registros. Isso importa para medir "antes e depois" nas mesmas condições.
-//! O seed apaga e recria tudo a cada execução.
+//! Se os dados já existem, o seed não faz nada; senão, apaga e recria tudo.
+//! (Para recriar do zero: `docker compose down -v`.)
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 const NUM_RECORDS: i32 = 5_000;
@@ -118,12 +120,22 @@ struct Record {
 async fn main() -> Result<()> {
     let database_url = std::env::var("DATABASE_URL").context("defina DATABASE_URL")?;
     let fga_url = std::env::var("OPENFGA_URL").context("defina OPENFGA_URL")?;
+    let db = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&database_url)
+        .await
+        .context("conectando no Postgres")?;
+
+    if already_seeded(&db, &fga_url).await {
+        println!("seed: os dados já existem, nada a fazer");
+        return Ok(());
+    }
 
     let records = generate_records();
     let public = records.iter().filter(|r| r.is_public).count();
     println!("gerados {} registros ({public} públicos)", records.len());
 
-    load_postgres(&database_url, &records).await?;
+    load_postgres(&db, &records).await?;
     println!("postgres: tabelas teams, users e records carregadas");
 
     let store_id = load_openfga(&fga_url, &records).await?;
@@ -213,26 +225,30 @@ fn random_amount(rng: &mut Rng) -> i64 {
     (reais / 100.0).round() as i64 * 100
 }
 
-async fn load_postgres(database_url: &str, records: &[Record]) -> Result<()> {
-    let db = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(database_url)
-        .await
-        .context("conectando no Postgres")?;
+/// Já foi feito se o Postgres tem os 5.000 registros e o OpenFGA tem o store "crm".
+async fn already_seeded(db: &PgPool, fga: &str) -> bool {
+    let rows: Result<i64, _> = sqlx::query_scalar("SELECT count(*) FROM records").fetch_one(db).await;
+    let stores = send(reqwest::Client::new().get(format!("{fga}/stores"))).await;
+    let has_store = stores.is_ok_and(|s| {
+        s["stores"].as_array().is_some_and(|list| list.iter().any(|s| s["name"] == STORE_NAME))
+    });
+    matches!(rows, Ok(n) if n == NUM_RECORDS as i64) && has_store
+}
 
-    sqlx::raw_sql(SCHEMA).execute(&db).await.context("criando tabelas")?;
+async fn load_postgres(db: &PgPool, records: &[Record]) -> Result<()> {
+    sqlx::raw_sql(SCHEMA).execute(db).await.context("criando tabelas")?;
     for (id, name, _) in TEAMS {
         sqlx::query("INSERT INTO teams (id, name) VALUES ($1, $2)")
             .bind(id)
             .bind(name)
-            .execute(&db)
+            .execute(db)
             .await?;
     }
     for (user_id, team_id) in users() {
         sqlx::query("INSERT INTO users (id, team_id) VALUES ($1, $2)")
             .bind(user_id)
             .bind(team_id)
-            .execute(&db)
+            .execute(db)
             .await?;
     }
     sqlx::query(INSERT_RECORDS)
@@ -248,7 +264,7 @@ async fn load_postgres(database_url: &str, records: &[Record]) -> Result<()> {
         .bind(records.iter().map(|r| r.is_public).collect::<Vec<_>>())
         .bind(records.iter().map(|r| r.notes.as_str()).collect::<Vec<_>>())
         .bind(records.iter().map(|r| r.days_ago).collect::<Vec<_>>())
-        .execute(&db)
+        .execute(db)
         .await
         .context("inserindo registros")?;
     Ok(())

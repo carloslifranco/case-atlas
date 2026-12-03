@@ -4,9 +4,15 @@ name: case-atlas
 x-app: &app
   build: .
   image: case-atlas-app
-  environment:
+  environment: &app-env
     DATABASE_URL: postgres://crm:crm@postgres:5432/crm
     OPENFGA_URL: http://openfga:8080
+    SEARCH_API_URL: http://search-api:8001
+    # Telemetria: tudo vai por OTLP/HTTP para o container lgtm.
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+    OTEL_METRIC_EXPORT_INTERVAL: "5000"   # métricas a cada 5 s (padrão: 60 s)
+    OTEL_BSP_MAX_QUEUE_SIZE: "65536"      # fila de spans (padrão: 2.048); uma busca gera até 1.000 spans de checagem
+    RUST_LOG: info
 
 services:
   # Banco do CRM (banco "crm") e do OpenFGA (banco "openfga").
@@ -61,6 +67,9 @@ services:
       - "3000:3000" # Grafana
       - "4317:4317" # OTLP gRPC
       - "4318:4318" # OTLP HTTP
+      - "3200:3200" # API do Tempo (traces)
+      - "9090:9090" # API do Prometheus (métricas)
+      - "3100:3100" # API do Loki (logs)
 
   # Gera os dados e as permissões (roda uma vez e sai).
   seed:
@@ -69,3 +78,12 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       openfga: { condition: service_healthy }
+
+  # API de busca: Postgres + checagem de permissão no OpenFGA, registro por registro.
+  search-api:
+    <<: *app
+    command: ["search-api"]
+    ports: ["8001:8001"]
+    depends_on:
+      seed: { condition: service_completed_successfully }
+      lgtm: { condition: service_started }
