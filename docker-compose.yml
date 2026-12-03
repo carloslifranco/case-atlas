@@ -1,0 +1,71 @@
+name: case-atlas
+
+# Configuração comum aos nossos binários Rust (mesma imagem, comandos diferentes).
+x-app: &app
+  build: .
+  image: case-atlas-app
+  environment:
+    DATABASE_URL: postgres://crm:crm@postgres:5432/crm
+    OPENFGA_URL: http://openfga:8080
+
+services:
+  # Banco do CRM (banco "crm") e do OpenFGA (banco "openfga").
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: crm
+      POSTGRES_DB: crm
+    volumes:
+      - ./infra/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports: ["5432:5432"]
+    healthcheck:
+      # -h 127.0.0.1: só responde depois que os scripts de init terminaram.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U crm -d crm"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Cria as tabelas do OpenFGA no Postgres (roda uma vez e sai).
+  openfga-migrate:
+    image: openfga/openfga:v1.23.0
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://crm:crm@postgres:5432/openfga?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # Serviço de autorização: responde "o usuário X pode ver o registro Y?".
+  openfga:
+    image: openfga/openfga:v1.23.0
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://crm:crm@postgres:5432/openfga?sslmode=disable
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LOG_FORMAT: json
+    ports: ["8080:8080"]
+    depends_on:
+      openfga-migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=openfga:8081"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Recebe traces, métricas e logs via OTLP e mostra tudo no Grafana (http://localhost:3000).
+  lgtm:
+    image: grafana/otel-lgtm:0.41.2
+    ports:
+      - "3000:3000" # Grafana
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+
+  # Gera os dados e as permissões (roda uma vez e sai).
+  seed:
+    <<: *app
+    command: ["seed"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      openfga: { condition: service_healthy }

@@ -1,0 +1,15 @@
+model
+  schema 1.1
+
+type user
+
+type team
+  relations
+    define member: [user]
+
+type record
+  relations
+    define owner_team: [team]
+    define public: [user:*]
+    # Pode ver o registro quem é membro do time dono OU, se o registro for público, qualquer usuário.
+    define viewer: member from owner_team or public

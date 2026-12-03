@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    { "type": "user" },
+    {
+      "type": "team",
+      "relations": { "member": { "this": {} } },
+      "metadata": {
+        "relations": {
+          "member": { "directly_related_user_types": [{ "type": "user" }] }
+        }
+      }
+    },
+    {
+      "type": "record",
+      "relations": {
+        "owner_team": { "this": {} },
+        "public": { "this": {} },
+        "viewer": {
+          "union": {
+            "child": [
+              {
+                "tupleToUserset": {
+                  "tupleset": { "relation": "owner_team" },
+                  "computedUserset": { "relation": "member" }
+                }
+              },
+              { "computedUserset": { "relation": "public" } }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "owner_team": { "directly_related_user_types": [{ "type": "team" }] },
+          "public": { "directly_related_user_types": [{ "type": "user", "wildcard": {} }] },
+          "viewer": { "directly_related_user_types": [] }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+[package]
+name = "case-atlas"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Um pacote só, com um binário por peça em src/bin/:
+#   seed.rs  -> gera os dados (Postgres) e as permissões (OpenFGA)
+# (search-api, agent e loadgen entram nas próximas fases)
+
+[dependencies]
+anyhow = "1"
+reqwest = { version = "0.13", features = ["json"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
