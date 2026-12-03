@@ -145,17 +145,21 @@ async fn search(State(app): State<Arc<App>>, headers: HeaderMap, Json(mut req): 
         search.kind = req.kind.as_deref(),
         search.stage = req.stage.as_deref(),
         search.limit = req.limit,
+        elapsed_ms = Empty,
     );
     // Continua o trace de quem chamou (o agente), que vem no cabeçalho `traceparent`.
     let _ = span.set_parent(telemetry::extract_context(&headers));
 
     let start = Instant::now();
     let result = run_search(&app, req).instrument(span.clone()).await;
-    let status: u16 = if result.is_ok() { 200 } else { 500 };
+    telemetry::record_elapsed(&span, start);
+    // Atributos numéricos vão como i64: o tracing-opentelemetry grava u64/usize como texto,
+    // e aí consultas como `{ span.authz.checks > 500 }` no Tempo não funcionariam.
+    let status: i64 = if result.is_ok() { 200 } else { 500 };
     span.record("http.response.status_code", status);
     app.metrics.request_duration.record(
         start.elapsed().as_secs_f64(),
-        &[KeyValue::new("http.route", "/search"), KeyValue::new("http.response.status_code", status as i64)],
+        &[KeyValue::new("http.route", "/search"), KeyValue::new("http.response.status_code", status)],
     );
 
     match result {
@@ -193,6 +197,7 @@ async fn run_search(app: &App, req: SearchRequest) -> Result<SearchResponse> {
         db.operation.name = "SELECT",
         db.collection.name = "records",
         db.response.returned_rows = Empty,
+        elapsed_ms = Empty,
     )
 )]
 async fn query_candidates(app: &App, req: &SearchRequest) -> Result<Vec<Record>> {
@@ -208,7 +213,8 @@ async fn query_candidates(app: &App, req: &SearchRequest) -> Result<Vec<Record>>
         .await
         .context("consultando candidatos no Postgres")?;
     app.metrics.db_duration.record(start.elapsed().as_secs_f64(), &[KeyValue::new("db.operation.name", "SELECT")]);
-    Span::current().record("db.response.returned_rows", rows.len());
+    Span::current().record("db.response.returned_rows", rows.len() as i64);
+    telemetry::record_elapsed(&Span::current(), start);
     Ok(rows)
 }
 
@@ -216,9 +222,10 @@ async fn query_candidates(app: &App, req: &SearchRequest) -> Result<Vec<Record>>
 #[instrument(
     name = "authz.filter",
     skip_all,
-    fields(authz.checks = candidates.len(), authz.allowed = Empty, authz.denied = Empty)
+    fields(authz.checks = candidates.len() as i64, authz.allowed = Empty, authz.denied = Empty, elapsed_ms = Empty)
 )]
 async fn filter_visible(app: &App, user_id: &str, candidates: Vec<Record>) -> Result<Vec<Record>> {
+    let stage_start = Instant::now();
     let total = candidates.len();
     let mut visible = Vec::new();
     for record in candidates {
@@ -235,8 +242,9 @@ async fn filter_visible(app: &App, user_id: &str, candidates: Vec<Record>) -> Re
             visible.push(record);
         }
     }
-    Span::current().record("authz.allowed", visible.len());
-    Span::current().record("authz.denied", total - visible.len());
+    Span::current().record("authz.allowed", visible.len() as i64);
+    Span::current().record("authz.denied", (total - visible.len()) as i64);
+    telemetry::record_elapsed(&Span::current(), stage_start);
     Ok(visible)
 }
 
@@ -275,8 +283,13 @@ impl Authz {
     }
 
     /// Uma chamada ao OpenFGA: este usuário pode ver este registro?
-    #[instrument(name = "authz.check", skip_all, fields(otel.kind = "client", record.id = record_id, authz.allowed = Empty))]
+    #[instrument(
+        name = "authz.check",
+        skip_all,
+        fields(otel.kind = "client", record.id = record_id, authz.allowed = Empty, elapsed_ms = Empty)
+    )]
     async fn check(&self, user_id: &str, record_id: i32) -> Result<bool> {
+        let start = Instant::now();
         let body = json!({
             "authorization_model_id": self.model_id,
             "tuple_key": {
@@ -288,6 +301,7 @@ impl Authz {
         let resp: Value = self.http.post(&self.check_url).json(&body).send().await?.error_for_status()?.json().await?;
         let allowed = resp["allowed"].as_bool().context("resposta do OpenFGA sem \"allowed\"")?;
         Span::current().record("authz.allowed", allowed);
+        telemetry::record_elapsed(&Span::current(), start);
         Ok(allowed)
     }
 }

@@ -1,0 +1,12 @@
+[
+  { "id": "e1", "category": "estreita",     "user_id": "u01", "question": "Quais negócios em proposta temos em Curitiba?" },
+  { "id": "t1", "category": "texto",        "user_id": "u12", "question": "Quais clientes pediram desconto para fechar neste trimestre?" },
+  { "id": "c1", "category": "contagem",     "user_id": "u23", "question": "Quantos negócios ganhos nós temos?" },
+  { "id": "a1", "category": "ampla",        "user_id": "u34", "question": "Quais foram os registros atualizados mais recentemente?" },
+  { "id": "r1", "category": "outra_regiao", "user_id": "u45", "question": "Quais contas temos em Porto Alegre?" },
+  { "id": "e2", "category": "estreita",     "user_id": "u07", "question": "Me mostre os contatos da empresa Aurora Comércio." },
+  { "id": "m1", "category": "varias_buscas", "user_id": "u18", "question": "Compare quantos negócios ganhos e quantos perdidos nós temos." },
+  { "id": "c2", "category": "contagem",     "user_id": "u29", "question": "Quantas contas temos em Salvador?" },
+  { "id": "a2", "category": "ampla",        "user_id": "u40", "question": "Quais são os maiores negócios em negociação?" },
+  { "id": "m2", "category": "varias_buscas", "user_id": "u50", "question": "Quantos negócios abertos temos?" }
+]

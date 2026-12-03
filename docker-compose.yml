@@ -104,3 +104,18 @@ services:
       TELEMETRY_HASH_KEY: ${TELEMETRY_HASH_KEY:-troque-esta-chave-em-producao}
     depends_on:
       search-api: { condition: service_started }
+
+  # Script de carga. Não sobe com `up`: rode com
+  #   docker compose run --rm loadgen --run base-c1 --concurrency 1
+  loadgen:
+    <<: *app
+    entrypoint: ["loadgen"]   # entrypoint (e não command) para os argumentos do `run` irem para o loadgen
+    profiles: ["tools"]
+    environment:
+      <<: *app-env
+      AGENT_URL: http://agent:8000
+    volumes:
+      - ./load:/load:ro
+      - ./results:/results
+    depends_on:
+      agent: { condition: service_started }

@@ -141,7 +141,7 @@ async fn ask(State(app): State<Arc<App>>, Json(req): Json<AskRequest>) -> Json<A
         "agent.task",
         otel.kind = "server",
         user.hash = %user_hash(&app.cfg.hash_key, &req.user_id),
-        question.length = req.question.chars().count(),
+        question.length = req.question.chars().count() as i64,
         gen_ai.request.model = %app.cfg.model,
         agent.outcome = Empty,
         error.type = Empty,
@@ -155,6 +155,7 @@ async fn ask(State(app): State<Arc<App>>, Json(req): Json<AskRequest>) -> Json<A
         agent.records_returned = Empty,
         agent.tool_result_bytes = Empty,
         answer.length = Empty,
+        elapsed_ms = Empty,
     );
     let trace_id = span.context().span().span_context().trace_id().to_string();
 
@@ -162,6 +163,7 @@ async fn ask(State(app): State<Arc<App>>, Json(req): Json<AskRequest>) -> Json<A
     let mut stats = TaskStats::default();
     let result = run_task(&app, &req, &mut stats).instrument(span.clone()).await;
     let elapsed = start.elapsed();
+    telemetry::record_elapsed(&span, start);
 
     let (outcome, error_type, answer) = match result {
         Ok(answer) => ("ok", None, Some(answer)),
@@ -176,16 +178,18 @@ async fn ask(State(app): State<Arc<App>>, Json(req): Json<AskRequest>) -> Json<A
     if let Some(kind) = error_type {
         span.record("error.type", kind);
     }
-    span.record("agent.turns", stats.turns);
-    span.record("agent.llm_calls", stats.llm_calls);
-    span.record("agent.tool_calls", stats.tool_calls);
-    span.record("agent.retries", stats.retries);
-    span.record("gen_ai.usage.input_tokens", stats.input_tokens);
-    span.record("gen_ai.usage.output_tokens", stats.output_tokens);
+    // Números vão como i64: o tracing-opentelemetry grava u64/usize como texto, e aí
+    // consultas numéricas no Tempo (ex.: `{ span.agent.llm_calls > 4 }`) não funcionariam.
+    span.record("agent.turns", stats.turns as i64);
+    span.record("agent.llm_calls", stats.llm_calls as i64);
+    span.record("agent.tool_calls", stats.tool_calls as i64);
+    span.record("agent.retries", stats.retries as i64);
+    span.record("gen_ai.usage.input_tokens", stats.input_tokens as i64);
+    span.record("gen_ai.usage.output_tokens", stats.output_tokens as i64);
     span.record("agent.cost_usd", stats.cost_usd);
-    span.record("agent.records_returned", stats.records_returned);
-    span.record("agent.tool_result_bytes", stats.tool_result_bytes);
-    span.record("answer.length", answer.as_ref().map_or(0, |a| a.chars().count()));
+    span.record("agent.records_returned", stats.records_returned as i64);
+    span.record("agent.tool_result_bytes", stats.tool_result_bytes as i64);
+    span.record("answer.length", answer.as_ref().map_or(0, |a| a.chars().count()) as i64);
 
     let attrs = [KeyValue::new("agent.outcome", outcome), KeyValue::new("error.type", error_type.unwrap_or(""))];
     app.metrics.task_duration.record(elapsed.as_secs_f64(), &attrs);
@@ -254,8 +258,8 @@ async fn chat(app: &App, messages: &[Value], turn: usize, stats: &mut TaskStats)
         gen_ai.operation.name = "chat",
         gen_ai.provider.name = "openrouter",
         gen_ai.request.model = %app.cfg.model,
-        agent.turn = turn,
-        gen_ai.request.message_count = messages.len(),
+        agent.turn = turn as i64,
+        gen_ai.request.message_count = messages.len() as i64,
         gen_ai.response.model = Empty,
         gen_ai.response.finish_reasons = Empty,
         openrouter.upstream_provider = Empty,
@@ -267,6 +271,7 @@ async fn chat(app: &App, messages: &[Value], turn: usize, stats: &mut TaskStats)
         llm.retries = Empty,
         http.response.status_code = Empty,
         error.type = Empty,
+        elapsed_ms = Empty,
     );
     let body = json!({
         "model": app.cfg.model,
@@ -276,7 +281,8 @@ async fn chat(app: &App, messages: &[Value], turn: usize, stats: &mut TaskStats)
         "temperature": 0,
     });
 
-    async move {
+    let start = Instant::now();
+    let result = async move {
         let mut retries = 0;
         let (response, attempt_secs) = loop {
             let attempt_start = Instant::now();
@@ -293,7 +299,7 @@ async fn chat(app: &App, messages: &[Value], turn: usize, stats: &mut TaskStats)
                 Err(err) => return Err(fail_chat("network_error", err.to_string())),
             };
             let status = resp.status().as_u16();
-            Span::current().record("http.response.status_code", status);
+            Span::current().record("http.response.status_code", status as i64);
             if resp.status().is_success() {
                 let json: Value = resp.json().await.map_err(|e| fail_chat("bad_response", e.to_string()))?;
                 break (json, attempt_start.elapsed().as_secs_f64());
@@ -308,7 +314,7 @@ async fn chat(app: &App, messages: &[Value], turn: usize, stats: &mut TaskStats)
             }
             retries += 1;
             stats.retries += 1;
-            Span::current().record("llm.retries", retries);
+            Span::current().record("llm.retries", retries as i64);
             app.metrics.llm_retries.add(1, &[KeyValue::new("http.response.status_code", status as i64)]);
             wait_before_retry(status, delay).await;
         };
@@ -332,10 +338,10 @@ async fn chat(app: &App, messages: &[Value], turn: usize, stats: &mut TaskStats)
         span.record("gen_ai.response.model", response["model"].as_str().unwrap_or(""));
         span.record("gen_ai.response.finish_reasons", finish);
         span.record("openrouter.upstream_provider", response["provider"].as_str().unwrap_or(""));
-        span.record("gen_ai.usage.input_tokens", input);
-        span.record("gen_ai.usage.output_tokens", output);
+        span.record("gen_ai.usage.input_tokens", input as i64);
+        span.record("gen_ai.usage.output_tokens", output as i64);
         // Tokens de "raciocínio": estão dentro dos de saída e são pagos, mas não aparecem no texto.
-        if let Some(reasoning) = usage["completion_tokens_details"]["reasoning_tokens"].as_u64() {
+        if let Some(reasoning) = usage["completion_tokens_details"]["reasoning_tokens"].as_i64() {
             span.record("gen_ai.usage.reasoning_tokens", reasoning);
         }
         // Custo estimado (tokens x preço de referência) e o que o OpenRouter de fato cobrou (zero no gratuito).
@@ -356,8 +362,10 @@ async fn chat(app: &App, messages: &[Value], turn: usize, stats: &mut TaskStats)
         info!(turn, input_tokens = input, output_tokens = output, finish_reason = finish, "modelo respondeu");
         Ok(choice["message"].clone())
     }
-    .instrument(span)
-    .await
+    .instrument(span.clone())
+    .await;
+    telemetry::record_elapsed(&span, start);
+    result
 }
 
 /// Marca o span da chamada como erro e devolve a falha.
@@ -386,11 +394,18 @@ fn retry_delay(headers: &HeaderMap, retries: u32) -> Duration {
 
 /// A espera vira um span próprio: no trace dá para ver quanto da tarefa foi só fila.
 async fn wait_before_retry(status: u16, delay: Duration) {
-    let delay_ms = delay.as_millis() as u64;
-    let span = info_span!("llm.retry_wait", http.response.status_code = status, retry.delay_ms = delay_ms);
+    let delay_ms = delay.as_millis() as i64;
+    let span = info_span!(
+        "llm.retry_wait",
+        http.response.status_code = status as i64,
+        retry.delay_ms = delay_ms,
+        elapsed_ms = Empty
+    );
     async move {
+        let start = Instant::now();
         warn!(status, delay_ms, "o modelo recusou a chamada; esperando para tentar de novo");
         tokio::time::sleep(delay).await;
+        telemetry::record_elapsed(&Span::current(), start);
     }
     .instrument(span)
     .await
@@ -414,8 +429,10 @@ async fn execute_tool(app: &App, user_id: &str, call: &Value, stats: &mut TaskSt
         tool.total_visible = Empty,
         tool.result.bytes = Empty,
         error.type = Empty,
+        elapsed_ms = Empty,
     );
-    async move {
+    let start = Instant::now();
+    let content = async move {
         stats.tool_calls += 1;
         let arguments = call["function"]["arguments"].as_str().unwrap_or("{}");
         let content = match search(app, user_id, name, arguments, stats).await {
@@ -428,12 +445,14 @@ async fn execute_tool(app: &App, user_id: &str, call: &Value, stats: &mut TaskSt
                 json!({ "erro": failure.message }).to_string()
             }
         };
-        Span::current().record("tool.result.bytes", content.len());
+        Span::current().record("tool.result.bytes", content.len() as i64);
         stats.tool_result_bytes += content.len() as u64;
         content
     }
-    .instrument(span)
-    .await
+    .instrument(span.clone())
+    .await;
+    telemetry::record_elapsed(&span, start);
+    content
 }
 
 /// Chama a API de busca, levando o trace junto no cabeçalho `traceparent`.
@@ -484,8 +503,8 @@ async fn search(app: &App, user_id: &str, name: &str, arguments: &str, stats: &m
     let parsed: Value = serde_json::from_str(&text).unwrap_or_default();
     let records = parsed["records"].as_array().map_or(0, |r| r.len()) as u64;
     stats.records_returned += records;
-    Span::current().record("tool.records", records);
-    Span::current().record("tool.total_visible", parsed["total_visible"].as_u64().unwrap_or(0));
+    Span::current().record("tool.records", records as i64);
+    Span::current().record("tool.total_visible", parsed["total_visible"].as_i64().unwrap_or(0));
     info!(records, "busca executada");
     Ok(text)
 }

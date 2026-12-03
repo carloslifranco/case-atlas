@@ -47,6 +47,21 @@ curl -s localhost:8001/search -H 'content-type: application/json' \
 
 Filtros opcionais: `text` (procura no título, na empresa e nas notas), `kind` (`conta`, `contato` ou `negocio`), `stage`, `city`, `min_amount` e `limit` (padrão 10, máximo 50). A resposta traz os registros permitidos e `total_visible`.
 
+### Rodar a carga e analisar
+
+A carga é a lista fixa de `load/workload.json`: 10 tarefas, cada uma com pergunta, categoria e usuário. Toda execução manda a mesma lista, na mesma ordem.
+
+```bash
+docker compose run --rm loadgen --run base-c1 --concurrency 1   # 1 tarefa por vez
+docker compose run --rm loadgen --run base-c5 --concurrency 5   # 5 ao mesmo tempo
+python analysis/analyze.py results/base-c1.csv results/base-c5.csv
+```
+
+- O loadgen grava uma linha por tarefa em `results/<run>.csv`, com os números da tarefa e o `trace_id`.
+- O `analyze.py` usa só a biblioteca padrão do Python 3.10 ou mais novo. Ele busca cada trace no Tempo, salva uma cópia em `results/traces/` e gera `results/analysis.md` com o tempo por etapa e por nível de carga.
+
+Limite do plano gratuito do OpenRouter: 20 chamadas por minuto e 50 por dia. Uma tarefa faz de 2 a 6 chamadas, então cabem umas 15 tarefas por dia.
+
 ### Onde ver a telemetria
 
 No Grafana (`http://localhost:3000`), menu **Explore**:

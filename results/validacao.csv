@@ -1,0 +1,2 @@
+run,concurrency,task,question_id,category,user_id,started_unix_ms,client_ms,server_ms,outcome,error_type,trace_id,turns,llm_calls,tool_calls,retries,input_tokens,output_tokens,cost_usd,records_returned,tool_result_bytes,answer_chars
+validacao,1,0,c2,contagem,u29,1796319184738,2056,2044,ok,,e0cac4f059a34a595f8f5f49348f6bcf,2,2,1,0,2373,111,0.00016014,10,3327,44

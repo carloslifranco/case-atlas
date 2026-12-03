@@ -12,6 +12,8 @@
 //!
 //! Tudo vai por OTLP/HTTP para OTEL_EXPORTER_OTLP_ENDPOINT (no compose, o container `lgtm`).
 
+use std::time::Instant;
+
 use anyhow::Result;
 use axum::http::HeaderMap;
 use opentelemetry::trace::{TraceContextExt, TraceId, TracerProvider as _};
@@ -81,6 +83,16 @@ impl Drop for Telemetry {
         let _ = self.meter.shutdown();
         let _ = self.logger.shutdown();
     }
+}
+
+/// Grava no span o atributo `elapsed_ms`: a duração medida com relógio monotônico.
+///
+/// O início e o fim de um span OTel vêm do relógio do sistema, que pode pular. Medimos isso na
+/// VM do Docker Desktop no Windows: ele salta cerca de +0,6 s a cada 30 s, e um span que atravessa
+/// o salto fica 0,6 s mais longo. O relógio monotônico não pula, e a análise usa este atributo
+/// quando ele existe. O span precisa declarar o campo: `elapsed_ms = Empty`.
+pub fn record_elapsed(span: &tracing::Span, start: Instant) {
+    span.record("elapsed_ms", start.elapsed().as_secs_f64() * 1000.0);
 }
 
 /// Lado de quem recebe a chamada: lê o `traceparent` dos cabeçalhos HTTP.

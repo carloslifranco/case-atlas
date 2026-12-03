@@ -8,8 +8,8 @@ publish = false
 #   seed.rs        -> gera os dados (Postgres) e as permissões (OpenFGA)
 #   search-api.rs  -> API de busca: Postgres + checagem de permissão no OpenFGA
 #   agent.rs       -> agente: modelo de IA (OpenRouter) + ferramenta de busca (tool calling)
+#   loadgen.rs     -> script de carga: manda as tarefas de load/workload.json e grava results/*.csv
 # e uma biblioteca (src/lib.rs) com o que é comum, como a configuração do OpenTelemetry.
-# (o loadgen entra na próxima fase)
 
 [dependencies]
 anyhow = "1"
@@ -20,7 +20,7 @@ reqwest = { version = "0.13", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
 
 # Telemetria
 opentelemetry = "0.33"
