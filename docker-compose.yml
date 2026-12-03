@@ -87,3 +87,20 @@ services:
     depends_on:
       seed: { condition: service_completed_successfully }
       lgtm: { condition: service_started }
+
+  # Agente: recebe a pergunta, chama o modelo e executa as buscas que ele pedir.
+  # A chave e o modelo vêm do arquivo .env (veja .env.example).
+  agent:
+    <<: *app
+    command: ["agent"]
+    ports: ["8000:8000"]
+    environment:
+      <<: *app-env
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-nvidia/nemotron-3.5-lightning:free}
+      # Preço da versão paga do mesmo modelo (US$ por 1M tokens), para estimar o custo.
+      LLM_PRICE_INPUT_PER_MTOK: ${LLM_PRICE_INPUT_PER_MTOK:-0.06}
+      LLM_PRICE_OUTPUT_PER_MTOK: ${LLM_PRICE_OUTPUT_PER_MTOK:-0.16}
+      TELEMETRY_HASH_KEY: ${TELEMETRY_HASH_KEY:-troque-esta-chave-em-producao}
+    depends_on:
+      search-api: { condition: service_started }

@@ -26,6 +26,7 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::time::{FormatTime, SystemTime};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
@@ -68,11 +69,7 @@ pub fn init(service_name: &'static str) -> Result<Telemetry> {
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with(tracing_opentelemetry::layer().with_tracer(tracer.tracer(service_name)))
         .with(otel_logs)
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_ansi(false)
-                .event_format(WithTraceId(tracing_subscriber::fmt::format().with_ansi(false))),
-        )
+        .with(tracing_subscriber::fmt::layer().with_ansi(false).event_format(LogLine))
         .init();
 
     Ok(Telemetry { tracer, meter, logger })
@@ -97,21 +94,27 @@ pub fn inject_context(cx: &Context, headers: &mut HeaderMap) {
     global::get_text_map_propagator(|p| p.inject_context(cx, &mut HeaderInjector(headers)));
 }
 
-/// Formato do terminal: o formato padrão do `tracing`, com `trace_id=...` no início da linha.
-struct WithTraceId<F>(F);
+/// Formato do terminal, uma linha por evento:
+///   2026-12-03T16:14:00.063Z  INFO trace_id=7b4e58... agent: tarefa concluída outcome="ok" ...
+/// Os campos dos spans ficam de fora (já estão no trace); o trace_id liga a linha ao trace.
+struct LogLine;
 
-impl<S, N, F> FormatEvent<S, N> for WithTraceId<F>
+impl<S, N> FormatEvent<S, N> for LogLine
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
     N: for<'a> FormatFields<'a> + 'static,
-    F: FormatEvent<S, N>,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> std::fmt::Result {
+        SystemTime.format_time(&mut writer)?;
+        let meta = event.metadata();
+        write!(writer, " {:>5} ", meta.level())?;
         let trace_id = Context::map_current(|cx| cx.span().span_context().trace_id());
         if trace_id != TraceId::INVALID {
             write!(writer, "trace_id={trace_id} ")?;
         }
-        self.0.format_event(ctx, writer, event)
+        write!(writer, "{}: ", meta.target())?;
+        ctx.field_format().format_fields(writer.by_ref(), event)?;
+        writeln!(writer)
     }
 }
 

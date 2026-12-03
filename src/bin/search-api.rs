@@ -65,8 +65,8 @@ struct SearchRequest {
 }
 
 impl SearchRequest {
-    /// Só os nomes dos filtros usados. Os valores ficam fora da telemetria: `text` é texto
-    /// livre e pode trazer nome de cliente ou outro dado sensível.
+    /// Só os nomes dos filtros usados. Os valores de texto livre (`text`, `city`) ficam fora
+    /// da telemetria: podem trazer nome de cliente ou outro dado sensível.
     fn filter_names(&self) -> String {
         let filters = [
             ("text", self.text.is_some()),
@@ -141,6 +141,9 @@ async fn search(State(app): State<Arc<App>>, headers: HeaderMap, Json(mut req): 
         http.route = "/search",
         http.response.status_code = Empty,
         search.filters = %req.filter_names(),
+        // kind e stage vêm de uma lista fechada: o valor não é sensível e ajuda a investigar.
+        search.kind = req.kind.as_deref(),
+        search.stage = req.stage.as_deref(),
         search.limit = req.limit,
     );
     // Continua o trace de quem chamou (o agente), que vem no cabeçalho `traceparent`.

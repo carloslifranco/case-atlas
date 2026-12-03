@@ -6,9 +6,24 @@
 
 Pré-requisito: Docker (com Docker Compose). Não é preciso ter Rust instalado: tudo compila dentro do Docker.
 
+1. Crie uma chave em https://openrouter.ai/keys. A conta gratuita basta.
+2. Copie `.env.example` para `.env` e preencha `OPENROUTER_API_KEY`.
+3. Suba tudo:
+
 ```bash
 docker compose up -d --build
 ```
+
+Modelo padrão: `nvidia/nemotron-3.5-lightning:free`, que é gratuito e tem tool calling. Para trocar, defina `LLM_MODEL` no `.env`. O custo de cada tarefa é estimado com o preço da versão paga do mesmo modelo (`LLM_PRICE_INPUT_PER_MTOK` e `LLM_PRICE_OUTPUT_PER_MTOK`), porque no modelo gratuito o custo cobrado é zero.
+
+### Fazer uma pergunta ao agente
+
+```bash
+curl -s localhost:8000/ask -H 'content-type: application/json' \
+  -d '{"user_id":"u01","question":"Quais negócios em proposta temos em Curitiba?"}'
+```
+
+A resposta traz o texto, o `trace_id` e um resumo da tarefa: chamadas ao modelo, buscas, tokens e custo estimado.
 
 O primeiro build leva uns 3 minutos. Depois disso:
 
@@ -19,6 +34,7 @@ O primeiro build leva uns 3 minutos. Depois disso:
 | `lgtm` | Grafana com Tempo (traces), Prometheus (métricas) e Loki (logs) | `http://localhost:3000` |
 | `seed` | Gera os dados e as permissões, depois sai (não faz nada se os dados já existem) | — |
 | `search-api` | API de busca: Postgres + uma checagem no OpenFGA por registro | `http://localhost:8001/search` |
+| `agent` | Agente: modelo de IA via OpenRouter + ferramenta de busca (tool calling) | `http://localhost:8000/ask` |
 
 Para recriar tudo do zero: `docker compose down -v && docker compose up -d --build`.
 
