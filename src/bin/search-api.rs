@@ -4,22 +4,28 @@
 //!                 "city": "Recife", "min_amount": 100000, "limit": 10 }   (filtros opcionais)
 //!
 //! 1. Busca no Postgres os candidatos que batem com os filtros (até 1.000, os mais recentes).
-//! 2. Pergunta ao OpenFGA, um registro por vez, se o usuário pode ver cada candidato.
+//! 2. Pergunta ao OpenFGA se o usuário pode ver cada candidato.
 //! 3. Devolve os primeiros `limit` registros permitidos e quantos permitidos havia no total.
 //!
-//! A checagem sequencial, registro por registro, é proposital: é o comportamento que o
-//! enunciado descreve, e é o ponto de partida que a telemetria vai medir.
+//! O passo 2 tem dois modos, escolhidos pela variável AUTHZ_MODE:
+//!   sequential     uma chamada `check` por candidato, uma de cada vez. É o comportamento que o
+//!                  enunciado descreve e o ponto de partida que a telemetria mediu.
+//!   batch (padrão) chamadas `batch-check` com até 50 candidatos cada (o máximo que o OpenFGA
+//!                  aceita por pedido). Mesmas perguntas e mesmas respostas, com até 50 vezes
+//!                  menos idas e voltas na rede. É a melhoria medida (results/improvement.md).
 //!
 //! Spans de cada busca (cada um é filho do anterior):
-//!   POST /search            servidor: filtros usados (só os nomes), limit, status
-//!   ├─ SELECT records       cliente do Postgres: linhas devolvidas
-//!   └─ authz.filter         etapa de autorização: checagens, permitidos, negados
-//!      └─ authz.check × N   cliente do OpenFGA: id do registro, decisão
+//!   POST /search                  servidor: filtros usados (só os nomes), limit, status
+//!   ├─ SELECT records             cliente do Postgres: linhas devolvidas
+//!   └─ authz.filter               etapa de autorização: modo, checagens, permitidos, negados
+//!      ├─ authz.check × N         (sequential) cliente do OpenFGA: id do registro, decisão
+//!      └─ authz.batch_check × N   (batch) cliente do OpenFGA: tamanho do lote, permitidos
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -40,6 +46,32 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 const MAX_CANDIDATES: i64 = 1_000;
 const DEFAULT_LIMIT: i64 = 10;
 const MAX_LIMIT: i64 = 50;
+/// Máximo de checagens num pedido `batch-check` (padrão do OpenFGA; acima disso ele recusa).
+const BATCH_SIZE: usize = 50;
+
+/// Como a etapa de autorização fala com o OpenFGA (variável AUTHZ_MODE).
+#[derive(Clone, Copy)]
+enum AuthzMode {
+    Sequential,
+    Batch,
+}
+
+impl AuthzMode {
+    fn from_env() -> Result<Self> {
+        match std::env::var("AUTHZ_MODE").as_deref() {
+            Ok("sequential") => Ok(Self::Sequential),
+            Err(_) | Ok("") | Ok("batch") => Ok(Self::Batch),
+            Ok(other) => bail!("AUTHZ_MODE inválido: {other} (use sequential ou batch)"),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sequential => "sequential",
+            Self::Batch => "batch",
+        }
+    }
+}
 
 /// Filtros opcionais: `$n IS NULL` desliga o filtro quando o parâmetro não vem.
 const SEARCH_SQL: &str = "
@@ -108,6 +140,7 @@ struct Record {
 struct App {
     db: PgPool,
     authz: Authz,
+    authz_mode: AuthzMode,
     metrics: Metrics,
 }
 
@@ -122,11 +155,12 @@ async fn main() -> Result<()> {
         .await
         .context("conectando no Postgres")?;
     let authz = Authz::connect(&std::env::var("OPENFGA_URL").context("defina OPENFGA_URL")?).await?;
-    let app = Arc::new(App { db, authz, metrics: Metrics::new() });
+    let authz_mode = AuthzMode::from_env()?;
+    let app = Arc::new(App { db, authz, authz_mode, metrics: Metrics::new() });
 
     let router = Router::new().route("/search", post(search)).with_state(app);
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8001").await?;
-    info!("search-api ouvindo na porta 8001");
+    info!(authz.mode = authz_mode.name(), "search-api ouvindo na porta 8001");
     axum::serve(listener, router).with_graceful_shutdown(telemetry::shutdown_signal()).await?;
     Ok(())
 }
@@ -218,15 +252,36 @@ async fn query_candidates(app: &App, req: &SearchRequest) -> Result<Vec<Record>>
     Ok(rows)
 }
 
-/// Etapa de autorização: uma checagem no OpenFGA para cada candidato, uma de cada vez.
+/// Etapa de autorização: fica só com os candidatos que o usuário pode ver, na mesma ordem.
 #[instrument(
     name = "authz.filter",
     skip_all,
-    fields(authz.checks = candidates.len() as i64, authz.allowed = Empty, authz.denied = Empty, elapsed_ms = Empty)
+    fields(
+        authz.mode = app.authz_mode.name(),
+        authz.checks = candidates.len() as i64,
+        authz.allowed = Empty,
+        authz.denied = Empty,
+        elapsed_ms = Empty,
+    )
 )]
 async fn filter_visible(app: &App, user_id: &str, candidates: Vec<Record>) -> Result<Vec<Record>> {
     let stage_start = Instant::now();
     let total = candidates.len();
+    let visible = match app.authz_mode {
+        AuthzMode::Sequential => check_one_by_one(app, user_id, candidates).await?,
+        AuthzMode::Batch => check_in_batches(app, user_id, candidates).await?,
+    };
+    Span::current().record("authz.allowed", visible.len() as i64);
+    Span::current().record("authz.denied", (total - visible.len()) as i64);
+    telemetry::record_elapsed(&Span::current(), stage_start);
+    app.metrics
+        .filter_duration
+        .record(stage_start.elapsed().as_secs_f64(), &[KeyValue::new("authz.mode", app.authz_mode.name())]);
+    Ok(visible)
+}
+
+/// Modo sequential: uma chamada ao OpenFGA por candidato, esperando cada resposta.
+async fn check_one_by_one(app: &App, user_id: &str, candidates: Vec<Record>) -> Result<Vec<Record>> {
     let mut visible = Vec::new();
     for record in candidates {
         let start = Instant::now();
@@ -242,16 +297,26 @@ async fn filter_visible(app: &App, user_id: &str, candidates: Vec<Record>) -> Re
             visible.push(record);
         }
     }
-    Span::current().record("authz.allowed", visible.len() as i64);
-    Span::current().record("authz.denied", (total - visible.len()) as i64);
-    telemetry::record_elapsed(&Span::current(), stage_start);
     Ok(visible)
+}
+
+/// Modo batch: as mesmas checagens, em pedidos de até 50. O OpenFGA avalia as checagens de um
+/// lote em paralelo e devolve todas as decisões de uma vez.
+async fn check_in_batches(app: &App, user_id: &str, candidates: Vec<Record>) -> Result<Vec<Record>> {
+    let ids: Vec<i32> = candidates.iter().map(|r| r.id).collect();
+    let mut allowed = HashSet::new();
+    for chunk in ids.chunks(BATCH_SIZE) {
+        allowed.extend(app.authz.batch_check(user_id, chunk).await?);
+    }
+    // Filtra a lista original, e não o conjunto: assim a ordem (mais recentes primeiro) se mantém.
+    Ok(candidates.into_iter().filter(|r| allowed.contains(&r.id)).collect())
 }
 
 /// Cliente do OpenFGA.
 struct Authz {
     http: reqwest::Client,
     check_url: String,
+    batch_check_url: String,
     model_id: String,
 }
 
@@ -279,7 +344,12 @@ impl Authz {
             .as_str()
             .context("store \"crm\" sem modelo de autorização")?
             .to_string();
-        Ok(Self { http, check_url: format!("{fga_url}/stores/{store_id}/check"), model_id })
+        Ok(Self {
+            http,
+            check_url: format!("{fga_url}/stores/{store_id}/check"),
+            batch_check_url: format!("{fga_url}/stores/{store_id}/batch-check"),
+            model_id,
+        })
     }
 
     /// Uma chamada ao OpenFGA: este usuário pode ver este registro?
@@ -304,12 +374,55 @@ impl Authz {
         telemetry::record_elapsed(&Span::current(), start);
         Ok(allowed)
     }
+
+    /// Uma chamada ao OpenFGA com até 50 perguntas. Devolve os ids que o usuário pode ver.
+    #[instrument(
+        name = "authz.batch_check",
+        skip_all,
+        fields(otel.kind = "client", authz.checks = record_ids.len() as i64, authz.allowed = Empty, elapsed_ms = Empty)
+    )]
+    async fn batch_check(&self, user_id: &str, record_ids: &[i32]) -> Result<Vec<i32>> {
+        let start = Instant::now();
+        let checks: Vec<Value> = record_ids
+            .iter()
+            .map(|id| {
+                json!({
+                    "tuple_key": {
+                        "user": format!("user:{user_id}"),
+                        "relation": "viewer",
+                        "object": format!("record:{id}"),
+                    },
+                    // As respostas voltam num mapa indexado por este id.
+                    "correlation_id": id.to_string(),
+                })
+            })
+            .collect();
+        let body = json!({ "authorization_model_id": self.model_id, "checks": checks });
+        let resp: Value =
+            self.http.post(&self.batch_check_url).json(&body).send().await?.error_for_status()?.json().await?;
+
+        let mut allowed = Vec::new();
+        for id in record_ids {
+            // Cada resposta traz "allowed" ou "error". Erro ou resposta faltando derruba a busca
+            // inteira, como no modo sequencial: nunca devolvemos um registro sem um "sim".
+            let result = &resp["result"][id.to_string()];
+            match result["allowed"].as_bool() {
+                Some(true) if result["error"].is_null() => allowed.push(*id),
+                Some(false) if result["error"].is_null() => {}
+                _ => bail!("OpenFGA não decidiu o registro {id}: {}", result["error"]),
+            }
+        }
+        Span::current().record("authz.allowed", allowed.len() as i64);
+        telemetry::record_elapsed(&Span::current(), start);
+        Ok(allowed)
+    }
 }
 
 struct Metrics {
     request_duration: Histogram<f64>,
     db_duration: Histogram<f64>,
     check_duration: Histogram<f64>,
+    filter_duration: Histogram<f64>,
     candidates: Histogram<u64>,
 }
 
@@ -328,13 +441,19 @@ impl Metrics {
                 .f64_histogram("db.client.operation.duration")
                 .with_unit("s")
                 .with_description("Duração da consulta de candidatos no Postgres")
-                .with_boundaries(seconds)
+                .with_boundaries(seconds.clone())
                 .build(),
             check_duration: meter
                 .f64_histogram("authz.check.duration")
                 .with_unit("s")
-                .with_description("Duração de cada checagem de permissão no OpenFGA")
+                .with_description("Duração de cada checagem de permissão no OpenFGA (modo sequential)")
                 .with_boundaries(vec![0.0005, 0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 1.0])
+                .build(),
+            filter_duration: meter
+                .f64_histogram("authz.filter.duration")
+                .with_unit("s")
+                .with_description("Duração da etapa de autorização de uma busca (todas as checagens), por modo")
+                .with_boundaries(seconds)
                 .build(),
             candidates: meter
                 .u64_histogram("search.candidates")

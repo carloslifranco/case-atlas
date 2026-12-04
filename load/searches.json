@@ -1,0 +1,16 @@
+[
+  { "id": "e1",   "request": { "user_id": "u01", "kind": "negocio", "stage": "proposta", "city": "Curitiba" } },
+  { "id": "t1",   "request": { "user_id": "u12", "kind": "negocio", "text": "desconto", "limit": 20 } },
+  { "id": "c1",   "request": { "user_id": "u23", "kind": "negocio", "stage": "ganho", "limit": 50 } },
+  { "id": "a1",   "request": { "user_id": "u34", "limit": 5 } },
+  { "id": "r1",   "request": { "user_id": "u45", "kind": "conta", "city": "Porto Alegre", "limit": 50 } },
+  { "id": "e2",   "request": { "user_id": "u07", "kind": "contato", "text": "Aurora Comércio" } },
+  { "id": "m1-1", "request": { "user_id": "u18", "kind": "negocio", "stage": "ganho", "limit": 1 } },
+  { "id": "m1-2", "request": { "user_id": "u18", "kind": "negocio", "stage": "perdido", "limit": 1 } },
+  { "id": "c2",   "request": { "user_id": "u29", "kind": "conta", "city": "Salvador" } },
+  { "id": "a2",   "request": { "user_id": "u40", "kind": "negocio", "stage": "negociacao", "limit": 20 } },
+  { "id": "m2-1", "request": { "user_id": "u50", "kind": "negocio", "stage": "prospeccao" } },
+  { "id": "m2-2", "request": { "user_id": "u50", "kind": "negocio", "stage": "qualificacao" } },
+  { "id": "m2-3", "request": { "user_id": "u50", "kind": "negocio", "stage": "proposta" } },
+  { "id": "m2-4", "request": { "user_id": "u50", "kind": "negocio", "stage": "negociacao" } }
+]

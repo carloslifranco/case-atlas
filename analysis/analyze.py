@@ -17,6 +17,7 @@ import csv
 import json
 import os
 import statistics
+import sys
 import urllib.request
 
 # Etapas da tarefa. Cada uma é a soma da duração de certos spans do trace.
@@ -31,6 +32,8 @@ STAGES = [
 
 
 def main():
+    # O console do Windows usa cp1252 por padrão e não imprime caracteres como "−".
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("csvs", nargs="+", help="arquivos results/<run>.csv do loadgen")
     parser.add_argument("--tempo", default="http://localhost:3200", help="endereço da API do Tempo")
@@ -64,12 +67,17 @@ def load_trace(trace_id, tempo, cache_dir):
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             return json.load(f)
-    req = urllib.request.Request(f"{tempo}/api/traces/{trace_id}", headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.load(resp)
+    data = fetch_trace(trace_id, tempo)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
     return data
+
+
+def fetch_trace(trace_id, tempo):
+    """O trace inteiro, como o Tempo devolve (JSON do OTLP)."""
+    req = urllib.request.Request(f"{tempo}/api/traces/{trace_id}", headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)
 
 
 def spans_of(trace):
@@ -136,7 +144,10 @@ def breakdown(spans):
         "db_ms": total("SELECT records"),
         "llm_calls_t": len(chats),
         "tool_calls_t": len(named("execute_tool")),
-        "checks": len(named("authz.check")),
+        # authz.checks existe nos dois modos; spans authz.check, só no sequential.
+        "checks": attr_sum("authz.filter", "authz.checks"),
+        # Traces de antes da chave AUTHZ_MODE não têm o atributo: eram todos sequenciais.
+        "mode": next((s["attrs"].get("authz.mode", "sequential") for s in named("authz.filter")), "-"),
         "denied": attr_sum("authz.filter", "authz.denied"),
         "input_tokens_t": attr_sum("chat", "gen_ai.usage.input_tokens"),
         "output_tokens_t": attr_sum("chat", "gen_ai.usage.output_tokens"),
@@ -144,7 +155,8 @@ def breakdown(spans):
         "max_input_tokens": max((s["attrs"].get("gen_ai.usage.input_tokens", 0) for s in chats), default=0),
         "cost_t": attr_sum("chat", "llm.cost_usd"),
         "spans": len(spans),
-        "check_ms": [s["ms"] for s in named("authz.check")],
+        # Cada pedido ao OpenFGA: uma checagem (sequential) ou um lote de até 50 (batch).
+        "fga_ms": [s["ms"] for s in named("authz.check") + named("authz.batch_check")],
         # Por chamada ao modelo: duração e tokens, para ver o que explica o tempo do modelo.
         "calls": [
             {
@@ -188,14 +200,15 @@ def report(runs):
 
     # 1. Resumo por execução
     out += ["## 1. Resumo por execução", ""]
-    out += ["| Execução | Concorrência | Tarefas | OK | Falhas | Cliente p50 (s) | Cliente p90 (s) | Cliente máx (s) | Chamadas ao modelo | Buscas | Checagens | Tokens entrada | Tokens saída (raciocínio) | Custo estimado (US$) |"]
-    out += ["|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    out += ["| Execução | Concorrência | Autorização | Tarefas | OK | Falhas | Cliente p50 (s) | Cliente p90 (s) | Cliente máx (s) | Chamadas ao modelo | Buscas | Checagens | Tokens entrada | Tokens saída (raciocínio) | Custo estimado (US$) |"]
+    out += ["|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name, tasks in runs.items():
         done = complete[name]
         client = [int(t["client_ms"]) for t in tasks]
         ok = sum(1 for t in tasks if t["outcome"] == "ok")
+        modes = ",".join(sorted({t["mode"] for t in done} - {"-"}))
         out.append(
-            f"| {name} | {tasks[0]['concurrency']} | {len(tasks)} | {ok} | {len(tasks) - ok} "
+            f"| {name} | {tasks[0]['concurrency']} | {modes} | {len(tasks)} | {ok} | {len(tasks) - ok} "
             f"| {percentile(client, .5) / 1000:.1f} | {percentile(client, .9) / 1000:.1f} | {max(client) / 1000:.1f} "
             f"| {sum(t['llm_calls_t'] for t in done)} | {sum(t['tool_calls_t'] for t in done)} | {sum(t['checks'] for t in done)} "
             f"| {sum(t['input_tokens_t'] for t in done)} | {sum(t['output_tokens_t'] for t in done)} ({sum(t['reasoning_tokens'] for t in done)}) "
@@ -239,20 +252,28 @@ def report(runs):
 
     # 4. O que explica cada etapa
     out += ["## 4. O que explica o tempo de cada etapa", ""]
-    out += ["| Execução | Chamadas ao modelo | Duração p50 (s) | p90 (s) | Correlação duração × tokens de saída | × tokens de entrada | Checagens | Checagem p50 (ms) | p95 (ms) | máx (ms) | Correlação autorização × nº de checagens |"]
-    out += ["|---|---|---|---|---|---|---|---|---|---|---|"]
+    out += ["| Execução | Chamadas ao modelo | Duração p50 (s) | p90 (s) | Correlação duração × tokens de saída | × tokens de entrada | Checagens | Autorização ÷ checagens (ms) | Pedidos ao OpenFGA | Pedido p50 (ms) | p95 (ms) | máx (ms) | Correlação autorização × nº de checagens |"]
+    out += ["|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name, done in complete.items():
         calls = [c for t in done for c in t["calls"]]
         call_ms = [c["ms"] for c in calls]
-        checks = [ms for t in done for ms in t["check_ms"]]
+        requests = [ms for t in done for ms in t["fga_ms"]]
         searches = [t for t in done if t["checks"]]
+        n_checks = sum(t["checks"] for t in searches)
+        per_check = sum(t["authz_ms"] for t in searches) / n_checks if n_checks else 0
         out.append(
             f"| {name} | {len(calls)} | {percentile(call_ms, .5) / 1000:.2f} | {percentile(call_ms, .9) / 1000:.2f} "
             f"| {corr(call_ms, [c['out'] for c in calls])} | {corr(call_ms, [c['in'] for c in calls])} "
-            f"| {len(checks)} | {percentile(checks, .5):.2f} | {percentile(checks, .95):.2f} | {max(checks, default=0):.1f} "
+            f"| {n_checks} | {per_check:.2f} | {len(requests)} | {percentile(requests, .5):.2f} "
+            f"| {percentile(requests, .95):.2f} | {max(requests, default=0):.1f} "
             f"| {corr([t['authz_ms'] for t in searches], [t['checks'] for t in searches])} |"
         )
     out.append("")
+    out += [
+        "Autorização ÷ checagens: tempo total da etapa dividido pelo número de registros checados; vale para",
+        "os dois modos. Um pedido ao OpenFGA é uma checagem (sequential) ou um lote de até 50 (batch).",
+        "",
+    ]
 
     # 4b. As chamadas ao modelo mais lentas. Tokens por segundo separa "demorou porque gerou
     # muito" (velocidade normal, muitos tokens) de "demorou porque o provedor estava lento".

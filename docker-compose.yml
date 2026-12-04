@@ -12,6 +12,9 @@ x-app: &app
     OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
     OTEL_METRIC_EXPORT_INTERVAL: "5000"   # métricas a cada 5 s (padrão: 60 s)
     OTEL_BSP_MAX_QUEUE_SIZE: "65536"      # fila de spans (padrão: 2.048); uma busca gera até 1.000 spans de checagem
+    # Amostragem de traces (padrão do SDK: segue a decisão de quem chamou; sem pai, grava tudo).
+    # always_off desliga os traces: serve para medir quanto a própria telemetria custa.
+    OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_on}
     RUST_LOG: info
 
 services:
@@ -84,6 +87,12 @@ services:
     <<: *app
     command: ["search-api"]
     ports: ["8001:8001"]
+    environment:
+      <<: *app-env
+      # Como checar permissões no OpenFGA: batch (lotes de 50, a melhoria; padrão) ou sequential
+      # (uma chamada por registro, o ponto de partida). Para reproduzir o "antes":
+      #   AUTHZ_MODE=sequential docker compose up -d search-api
+      AUTHZ_MODE: ${AUTHZ_MODE:-batch}
     depends_on:
       seed: { condition: service_completed_successfully }
       lgtm: { condition: service_started }
@@ -119,3 +128,16 @@ services:
       - ./results:/results
     depends_on:
       agent: { condition: service_started }
+
+  # Carga direta na search-api, sem o agente e sem o modelo: mede mudanças na busca (como
+  # AUTHZ_MODE) nas mesmas condições e sem gastar a cota do modelo. Veja src/bin/search-load.rs.
+  #   docker compose run --rm --no-deps search-load --run authz-seq-c1 --concurrency 1 --repeat 10
+  search-load:
+    <<: *app
+    entrypoint: ["search-load"]
+    profiles: ["tools"]
+    volumes:
+      - ./load:/load:ro
+      - ./results:/results
+    depends_on:
+      search-api: { condition: service_started }

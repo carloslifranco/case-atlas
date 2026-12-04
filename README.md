@@ -33,7 +33,7 @@ O primeiro build leva uns 3 minutos. Depois disso:
 | `openfga` | Serviço de autorização | `http://localhost:8080` |
 | `lgtm` | Grafana com Tempo (traces), Prometheus (métricas) e Loki (logs) | `http://localhost:3000` |
 | `seed` | Gera os dados e as permissões, depois sai (não faz nada se os dados já existem) | — |
-| `search-api` | API de busca: Postgres + uma checagem no OpenFGA por registro | `http://localhost:8001/search` |
+| `search-api` | API de busca: Postgres + checagem de permissão no OpenFGA para cada registro (em lotes de 50) | `http://localhost:8001/search` |
 | `agent` | Agente: modelo de IA via OpenRouter + ferramenta de busca (tool calling) | `http://localhost:8000/ask` |
 
 Para recriar tudo do zero: `docker compose down -v && docker compose up -d --build`.
@@ -62,12 +62,30 @@ python analysis/analyze.py results/base-c1.csv results/base-c5.csv
 
 Limite do plano gratuito do OpenRouter: 20 chamadas por minuto e 50 por dia. Uma tarefa faz de 2 a 6 chamadas, então cabem umas 15 tarefas por dia.
 
+### A melhoria: checagens de permissão em lote
+
+A telemetria mostrou que a autorização é a parte do nosso sistema que mais pesa e a que mais piora com carga: uma chamada ao OpenFGA por registro candidato, uma de cada vez (até 1.000 por busca). A melhoria troca isso por chamadas `batch-check` com até 50 registros cada. As perguntas e as respostas são as mesmas, com até 50 vezes menos idas e voltas.
+
+A chave `AUTHZ_MODE` da `search-api` escolhe o modo: `batch` (padrão) ou `sequential` (o ponto de partida). Para medir sem o ruído e sem a cota do modelo, o `search-load` manda direto à `search-api` as 14 buscas que o modelo pediu no `base-c1` (`load/searches.json`):
+
+```bash
+AUTHZ_MODE=sequential docker compose up -d search-api
+docker compose run --rm --no-deps search-load --run authz-seq-c1 --concurrency 1 --repeat 10
+AUTHZ_MODE=batch docker compose up -d search-api
+docker compose run --rm --no-deps search-load --run authz-batch-c1 --concurrency 1 --repeat 10
+python analysis/compare.py results/authz-seq-c1.csv results/authz-batch-c1.csv
+```
+
+- O `--no-deps` impede que o `run` recrie a `search-api` com a configuração padrão no meio da medição.
+- O `compare.py` gera `results/improvement.md`. Além do tempo, ele confere três coisas: que as respostas foram idênticas nos dois modos (hash do resultado de cada busca), que o modo de cada execução é o que o trace diz e que nenhum span se perdeu.
+- Para medir o custo da própria telemetria, desligue os traces de um serviço com `OTEL_TRACES_SAMPLER=always_off docker compose up -d search-api`.
+
 ### Onde ver a telemetria
 
 No Grafana (`http://localhost:3000`), menu **Explore**:
 - **Tempo**: traces. Busque pelo serviço `search-api` ou pelo trace id.
 - **Loki**: logs (`{service_name="search-api"}`). Cada linha traz `trace_id` e `span_id`, e no terminal a linha começa com `trace_id=...`.
-- **Prometheus**: métricas `authz_check_duration_seconds`, `search_candidates`, `db_client_operation_duration_seconds` e `http_server_request_duration_seconds`.
+- **Prometheus**: métricas `authz_filter_duration_seconds` (etapa de autorização de cada busca, por `authz_mode`), `authz_check_duration_seconds` (cada checagem, no modo `sequential`), `search_candidates`, `db_client_operation_duration_seconds` e `http_server_request_duration_seconds`.
 
 ## Dados (sintéticos e determinísticos)
 

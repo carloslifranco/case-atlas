@@ -301,7 +301,12 @@ async fn chat(app: &App, messages: &[Value], turn: usize, stats: &mut TaskStats)
             let status = resp.status().as_u16();
             Span::current().record("http.response.status_code", status as i64);
             if resp.status().is_success() {
-                let json: Value = resp.json().await.map_err(|e| fail_chat("bad_response", e.to_string()))?;
+                // O OpenRouter manda o status 200 logo e segura o corpo enquanto o modelo gera; se o
+                // limite de 120 s estoura aqui, é timeout, não resposta malformada (visto no base-c5/a2).
+                let json: Value = resp.json().await.map_err(|e| {
+                    let kind = if e.is_timeout() { "timeout" } else { "bad_response" };
+                    fail_chat(kind, e.to_string())
+                })?;
                 break (json, attempt_start.elapsed().as_secs_f64());
             }
 
