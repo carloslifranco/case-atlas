@@ -1,0 +1,145 @@
+# Os 3 alertas do case, carregados pelo Grafana quando o container lgtm sobe.
+# A justificativa de cada número está em docs/slos-e-alertas.md.
+#
+# Os três seguem o mesmo formato:
+#   A: consulta PromQL instantânea, que só devolve valor quando há tarefas suficientes na janela
+#      (com pouco tráfego, uma tarefa ruim viraria 100% e o alerta tocaria à toa);
+#   C: limite sobre A. Sem dados (pouco tráfego) = OK.
+# Quem recebe vai nos rótulos `equipe` e `severidade` (pagina = acorda o plantão; aviso = canal
+# do time, em horário comercial). Neste ambiente local não há para onde mandar: o alerta aparece
+# em Alerting → Alert rules.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: agente
+    folder: Case Atlas
+    interval: 30s
+    rules:
+      # 1. Tarefas sem resposta boa: falharam, ou responderam com alguma busca falhando.
+      - uid: tarefas-falhando
+        title: Tarefas falhando
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                (
+                  sum(increase(agent_tasks_total{error_type!=""}[15m]))
+                  /
+                  sum(increase(agent_tasks_total[15m]))
+                )
+                and on() (sum(increase(agent_tasks_total[15m])) >= 10)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.30] }
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          equipe: agente
+          severidade: pagina
+        annotations:
+          summary: "Mais de 30% das tarefas sem resposta boa nos últimos 15 min (SLO: 95%)."
+          description: |
+            Veja o tipo de erro: sum by (error_type) (increase(agent_tasks_total{error_type!=""}[15m])).
+            rate_limited: limite do provedor; reduza a concorrência ou troque para o modelo reserva.
+            timeout ou provider_error: provedor degradado; confira o status do OpenRouter e troque de modelo.
+            llm_http_error: chave, créditos ou nome do modelo; veja o status HTTP no span chat.
+            network_error: o agente não alcança o OpenRouter (rede, DNS, LLM_BASE_URL).
+            max_turns ou empty_answer: mudança recente no prompt, no modelo ou na ferramenta; volte a versão.
+            tool_error: a busca falhou (search-api, Postgres ou OpenFGA); veja os spans execute_tool com erro.
+
+      # 2. Tarefas lentas: respostas que demoram mais de 30 s.
+      - uid: tarefas-lentas
+        title: Tarefas lentas
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 1800, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                (
+                  1 - sum(increase(agent_task_duration_seconds_bucket{agent_outcome="ok",le="30"}[30m]))
+                      /
+                      sum(increase(agent_task_duration_seconds_count{agent_outcome="ok"}[30m]))
+                )
+                and on() (sum(increase(agent_task_duration_seconds_count{agent_outcome="ok"}[30m])) >= 10)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.10] }
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          equipe: agente
+          severidade: aviso
+        annotations:
+          summary: "Mais de 10% das tarefas levaram mais de 30 s nos últimos 30 min (SLO: 95% em até 30 s)."
+          description: |
+            Ache a etapa: abra no Tempo as tarefas lentas ({ span.elapsed_ms > 30000 && name = "agent.task" }).
+            Modelo lento (span chat longo, poucos tokens por segundo): provedor degradado; troque de modelo ou de provedor.
+            Modelo gerando muito (tokens por segundo normais, muitos tokens de raciocínio): pergunta ou prompt novo; reveja.
+            Espera por 429 (spans llm.retry_wait): limite de uso; reduza a concorrência.
+            Autorização lenta (span authz.filter longo): veja authz_filter_duration_seconds por authz_mode e a saúde do OpenFGA.
+
+      # 3. Custo por tarefa acima do normal.
+      - uid: custo-por-tarefa
+        title: Custo por tarefa alto
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                (
+                  sum(increase(agent_task_cost_USD_sum[1h]))
+                  /
+                  sum(increase(agent_task_cost_USD_count[1h]))
+                )
+                and on() (sum(increase(agent_task_cost_USD_count[1h])) >= 10)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.0005] }
+        for: 15m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          equipe: agente
+          severidade: aviso
+        annotations:
+          summary: "Custo médio por tarefa acima de US$ 0,0005 na última hora (o normal medido é US$ 0,0002 a 0,00035)."
+          description: |
+            Veja o que mudou por tarefa: chamadas ao modelo (agent_task_llm_calls), tokens (gen_ai_client_token_usage)
+            e, no Tempo, as tarefas mais caras ({ span.agent.cost_usd > 0.001 }).
+            Mais voltas: o modelo está repetindo buscas (ferramenta não resolve a pergunta numa busca só).
+            Mais tokens de entrada por chamada: resultados de busca maiores (limit alto, campos grandes).
+            Preço mudou: confira LLM_MODEL e os preços configurados.

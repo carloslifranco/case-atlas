@@ -73,6 +73,11 @@ services:
       - "3200:3200" # API do Tempo (traces)
       - "9090:9090" # API do Prometheus (métricas)
       - "3100:3100" # API do Loki (logs)
+    volumes:
+      # Traces, métricas e logs sobrevivem quando o container é recriado (apaga com `down -v`).
+      - lgtm-data:/data
+      # Os 3 alertas do case (veja docs/slos-e-alertas.md).
+      - ./infra/grafana/alerts.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/case-atlas.yaml:ro
 
   # Gera os dados e as permissões (roda uma vez e sai).
   seed:
@@ -107,6 +112,9 @@ services:
       <<: *app-env
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-nvidia/nemotron-3.5-lightning:free}
+      # Endereço da API do modelo. Apontar para um endereço que não responde simula o provedor
+      # fora do ar (usado para demonstrar o alerta de falhas sem gastar cota).
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://openrouter.ai/api/v1}
       # Preço da versão paga do mesmo modelo (US$ por 1M tokens), para estimar o custo.
       LLM_PRICE_INPUT_PER_MTOK: ${LLM_PRICE_INPUT_PER_MTOK:-0.06}
       LLM_PRICE_OUTPUT_PER_MTOK: ${LLM_PRICE_OUTPUT_PER_MTOK:-0.16}
@@ -141,3 +149,6 @@ services:
       - ./results:/results
     depends_on:
       search-api: { condition: service_started }
+
+volumes:
+  lgtm-data:

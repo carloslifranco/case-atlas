@@ -1,0 +1,11 @@
+run,concurrency,task,question_id,category,user_id,started_unix_ms,client_ms,server_ms,outcome,error_type,trace_id,turns,llm_calls,tool_calls,retries,input_tokens,output_tokens,cost_usd,records_returned,tool_result_bytes,answer_chars
+alerta-falhas,5,2,c1,contagem,u23,1796397004858,13,3,failed,network_error,4b7a9a3b44f7205671d78fd27ccec838,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,4,r1,outra_regiao,u45,1796397004858,13,3,failed,network_error,058d99ce38a746e1e6ca14b44a8ad901,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,1,t1,texto,u12,1796397004858,13,3,failed,network_error,cfbfde432b5c23b515e333989cdd8adb,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,3,a1,ampla,u34,1796397004858,13,3,failed,network_error,c2beb06787101758ec9ba5d6e19dbc5d,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,0,e1,estreita,u01,1796397004858,13,0,failed,network_error,7dbc0bb2bd61102df8b5b2daf58c61c1,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,7,c2,contagem,u29,1796397004871,0,0,failed,network_error,738bb1488c4414c1df623e5ba56d6fd6,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,5,e2,estreita,u07,1796397004871,0,0,failed,network_error,7c2062b7d4021b31caf0814e49d3fa73,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,9,m2,varias_buscas,u50,1796397004872,0,0,failed,network_error,385cad5b9809a69f09e9ca469784c1f6,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,8,a2,ampla,u40,1796397004871,0,0,failed,network_error,f999b84731bf2a3fbf9f0a3cbe27f0ed,1,0,0,0,0,0,0.00000000,0,0,0
+alerta-falhas,5,6,m1,varias_buscas,u18,1796397004871,0,0,failed,network_error,8e0291a40121ef488fdea5fe2410a6fd,1,0,0,0,0,0,0.00000000,0,0,0

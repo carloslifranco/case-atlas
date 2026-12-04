@@ -80,6 +80,10 @@ python analysis/compare.py results/authz-seq-c1.csv results/authz-batch-c1.csv
 - O `compare.py` gera `results/improvement.md`. Além do tempo, ele confere três coisas: que as respostas foram idênticas nos dois modos (hash do resultado de cada busca), que o modo de cada execução é o que o trace diz e que nenhum span se perdeu.
 - Para medir o custo da própria telemetria, desligue os traces de um serviço com `OTEL_TRACES_SAMPLER=always_off docker compose up -d search-api`.
 
+### SLOs e alertas
+
+Os 3 alertas (tarefas falhando, tarefas lentas e custo por tarefa alto) estão em `infra/grafana/alerts.yaml` e aparecem no Grafana em **Alerting → Alert rules**, na pasta "Case Atlas". As metas, os limites e o porquê de cada número estão em [docs/slos-e-alertas.md](docs/slos-e-alertas.md), junto com uma demonstração do alerta de falhas que não gasta cota do modelo.
+
 ### Onde ver a telemetria
 
 No Grafana (`http://localhost:3000`), menu **Explore**:

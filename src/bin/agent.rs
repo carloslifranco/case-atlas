@@ -91,6 +91,8 @@ struct TaskStats {
     cost_usd: f64,
     records_returned: u64,
     tool_result_bytes: u64,
+    /// Buscas que falharam (o erro volta ao modelo como texto e a tarefa segue).
+    tool_errors: u64,
 }
 
 /// Por que uma tarefa falhou. `kind` vira o atributo `error.type`.
@@ -154,6 +156,7 @@ async fn ask(State(app): State<Arc<App>>, Json(req): Json<AskRequest>) -> Json<A
         agent.cost_usd = Empty,
         agent.records_returned = Empty,
         agent.tool_result_bytes = Empty,
+        agent.tool_errors = Empty,
         answer.length = Empty,
         elapsed_ms = Empty,
     );
@@ -191,7 +194,12 @@ async fn ask(State(app): State<Arc<App>>, Json(req): Json<AskRequest>) -> Json<A
     span.record("agent.tool_result_bytes", stats.tool_result_bytes as i64);
     span.record("answer.length", answer.as_ref().map_or(0, |a| a.chars().count()) as i64);
 
+    span.record("agent.tool_errors", stats.tool_errors as i64);
+
     let attrs = [KeyValue::new("agent.outcome", outcome), KeyValue::new("error.type", error_type.unwrap_or(""))];
+    // No contador, uma resposta com busca falhando não conta como sucesso (veja TOOL_ERROR).
+    let counted_error = error_type.unwrap_or(if stats.tool_errors > 0 { TOOL_ERROR } else { "" });
+    app.metrics.tasks.add(1, &task_attrs(outcome, counted_error));
     app.metrics.task_duration.record(elapsed.as_secs_f64(), &attrs);
     app.metrics.task_llm_calls.record(stats.llm_calls, &attrs);
     app.metrics.task_tool_calls.record(stats.tool_calls, &attrs);
@@ -443,6 +451,7 @@ async fn execute_tool(app: &App, user_id: &str, call: &Value, stats: &mut TaskSt
         let content = match search(app, user_id, name, arguments, stats).await {
             Ok(text) => text,
             Err(failure) => {
+                stats.tool_errors += 1;
                 let span = Span::current();
                 span.record("error.type", failure.kind);
                 span.set_status(Status::error(failure.message.clone()));
@@ -551,11 +560,34 @@ fn user_hash(key: &[u8], user_id: &str) -> String {
     mac.finalize().into_bytes()[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn task_attrs(outcome: &'static str, error_type: &'static str) -> [KeyValue; 2] {
+    [KeyValue::new("agent.outcome", outcome), KeyValue::new("error.type", error_type)]
+}
+
 fn truncate(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// Todos os `error.type` com que uma tarefa pode falhar. O contador `agent.tasks` nasce em zero
+/// para cada um (veja `Metrics::new`). Um tipo novo precisa entrar nesta lista.
+const TASK_ERROR_TYPES: [&str; 8] = [
+    "timeout",
+    "network_error",
+    "bad_response",
+    "provider_error",
+    "rate_limited",
+    "llm_http_error",
+    "empty_answer",
+    "max_turns",
+];
+
+/// `error.type` de uma tarefa que respondeu, mas com alguma busca falhando (ex.: OpenFGA fora do
+/// ar). O modelo recebe o erro como texto e responde mesmo assim; para o usuário, é uma resposta
+/// sem os dados, então conta contra o SLO de sucesso.
+const TOOL_ERROR: &str = "tool_error";
+
 struct Metrics {
+    tasks: Counter<u64>,
     task_duration: Histogram<f64>,
     task_llm_calls: Histogram<u64>,
     task_tool_calls: Histogram<u64>,
@@ -569,7 +601,23 @@ impl Metrics {
     fn new() -> Self {
         let meter = global::meter("agent");
         let counts = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
+
+        let tasks = meter
+            .u64_counter("agent.tasks")
+            .with_unit("{task}")
+            .with_description("Tarefas concluídas, por resultado e tipo de erro (base dos alertas de falha)")
+            .build();
+        // Cada combinação começa em zero. Sem isso, a série de um erro novo nasce já valendo 1 (ou
+        // mais), e increase() no Prometheus não vê essa primeira subida: um surto de um tipo de
+        // falha que nunca tinha acontecido passaria em branco no alerta (visto no base-c5).
+        tasks.add(0, &task_attrs("ok", ""));
+        tasks.add(0, &task_attrs("ok", TOOL_ERROR));
+        for kind in TASK_ERROR_TYPES {
+            tasks.add(0, &task_attrs("failed", kind));
+        }
+
         Self {
+            tasks,
             task_duration: meter
                 .f64_histogram("agent.task.duration")
                 .with_unit("s")
