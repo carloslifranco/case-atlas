@@ -1,6 +1,6 @@
 # Telemetria de um agente de IA (case Atlas)
 
-> Em construção. Este README é atualizado a cada fase.
+Relatório de uma página: [docs/relatorio.md](docs/relatorio.md) (também em [PDF](docs/relatorio.pdf)). Piores casos e falhas, com os traces: [results/worst-cases.md](results/worst-cases.md). SLOs e alertas: [docs/slos-e-alertas.md](docs/slos-e-alertas.md).
 
 ## Como rodar
 
@@ -25,7 +25,12 @@ curl -s localhost:8000/ask -H 'content-type: application/json' \
 
 A resposta traz o texto, o `trace_id` e um resumo da tarefa: chamadas ao modelo, buscas, tokens e custo estimado.
 
-O primeiro build leva uns 3 minutos. Depois disso:
+Tempo para subir do zero, medido em 08/12 num clone limpo (12 CPUs e 3,9 GB de memória para o Docker):
+- build da imagem sem nenhum cache, incluindo baixar a imagem do Rust: 2,4 min;
+- subida dos serviços (banco, OpenFGA, seed, APIs): 44 s até a busca responder, 83 s até o Grafana;
+- download das outras imagens (Grafana/LGTM, Postgres, OpenFGA): cerca de 1,1 GB comprimido, de 1,5 a 3 min entre 50 e 100 Mbit/s.
+
+No total, de 5 a 7 minutos. Depois disso:
 
 | Serviço | O que é | Endereço |
 |---|---|---|

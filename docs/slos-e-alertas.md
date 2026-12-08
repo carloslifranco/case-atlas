@@ -1,17 +1,17 @@
 # SLOs e alertas
 
 Os alertas estão em `infra/grafana/alerts.yaml` e são carregados pelo Grafana quando o container
-`lgtm` sobe (Alerting → Alert rules, pasta "Case Atlas"). Os números "medidos" vêm das 30 tarefas
-das execuções de carga (`base-c1`, `base-c5` e `after-c5`, em `results/`). É uma amostra pequena:
-os limites são um ponto de partida, a recalibrar com tráfego real.
+`lgtm` sobe (Alerting → Alert rules, pasta "Case Atlas"). Os números "medidos" vêm das 50 tarefas
+das execuções de carga (`base-c1`, `base-c5`, `after-c5`, `base2-c1` e `base2-c5`, em `results/`).
+É uma amostra pequena: os limites são um ponto de partida, a recalibrar com tráfego real.
 
 ## SLOs (janela de 28 dias)
 
 | SLO | Evento bom | Meta | Medido | Métrica |
 |---|---|---|---|---|
-| Sucesso | A tarefa respondeu, e nenhuma busca dela falhou | 95% | 29 de 30 (96,7%) | `agent_tasks_total`: bom = `error_type` vazio |
-| Latência | Uma tarefa respondida termina em até 30 s | 95% | 29 de 29 (100%); em até 20 s, 27 de 29 | `agent_task_duration_seconds`, bucket `le="30"` |
-| Custo (meta de orçamento) | Custo médio por tarefa até US$ 0,0005 | — | US$ 0,00027 em média; a mais cara, US$ 0,0011 | `agent_task_cost_USD` |
+| Sucesso | A tarefa respondeu, e nenhuma busca dela falhou | 95% | 49 de 50 (98%) | `agent_tasks_total`: bom = `error_type` vazio |
+| Latência | Uma tarefa respondida termina em até 30 s | 95% | 47 de 49 (95,9%); em até 20 s, 44 de 49 | `agent_task_duration_seconds`, bucket `le="30"` |
+| Custo (meta de orçamento) | Custo médio por tarefa até US$ 0,0005 | — | US$ 0,00029 em média; a mais cara, US$ 0,0017 | `agent_task_cost_USD` |
 
 **Por que essas metas:**
 - **95% de sucesso, e não 99%.** O sistema depende de um provedor gratuito, e a única falha medida
@@ -21,8 +21,10 @@ os limites são um ponto de partida, a recalibrar com tráfego real.
 - **Uma busca com erro conta como falha.** Quando a busca falha (por exemplo, com o OpenFGA fora do
   ar), o erro volta ao modelo como texto, e ele responde mesmo assim, sem os dados. Para o usuário,
   isso não é sucesso. Antes desse ajuste, a autorização fora do ar não apareceria em nenhum alerta.
-- **30 s, e não 20 s.** A tarefa mais lenta que deu certo levou 27,7 s, com o provedor a 11 tokens/s.
-  Com 20 s, 2 das 29 tarefas já estourariam só pela velocidade do provedor. O SLO de latência conta
+- **30 s, e não 20 s.** Com 20 s, 5 das 49 tarefas respondidas estourariam, uma delas (27,7 s) só
+  pela lentidão do provedor (11 tokens/s). As 2 acima de 30 s foram a mesma pergunta ("negócios
+  abertos"): uma com 6 voltas ao modelo e outra com 51 s de espera por 429. Ou seja, o SLO de 30 s
+  separa o funcionamento normal dos problemas que queremos ver. O SLO de latência conta
   só as tarefas respondidas; as que falharam já contam no de sucesso, sem contar duas vezes.
 - **Custo não é um SLO do usuário**, é uma meta de orçamento. O custo é estimado com o preço da
   versão paga do modelo, porque a gratuita cobra zero.
@@ -47,9 +49,10 @@ alerta toca; a descrição de cada alerta no Grafana traz esse roteiro.
   - `tool_error`: a busca falhou; olha os spans `execute_tool` com erro (search-api, Postgres, OpenFGA).
 - **Por que esse limite:**
   - 30% é 6 vezes o orçamento de erro (5%); se durar, o orçamento do mês acaba em menos de 5 dias.
-  - O mínimo de 10 tarefas evita página por acaso. Com a taxa de falha medida (1 em 30), a chance
-    de 4 falhas em 10 tarefas é de 0,02% por janela: cerca de um alarme falso a cada 47 dias,
-    contando uma janela cheia a cada 15 min. Com o limite que escrevi primeiro (mais de 25% de pelo
+  - O mínimo de 10 tarefas evita página por acaso. Com a taxa de falha das primeiras 30 tarefas
+    (1 em 30), a chance de 4 falhas em 10 tarefas é de 0,02% por janela: cerca de um alarme falso
+    a cada 47 dias, contando uma janela cheia a cada 15 min. Com as 50 tarefas (1 em 50), seria um
+    a cada ~340 dias. Com o limite que escrevi primeiro (mais de 25% de pelo
     menos 4 tarefas), seria um a cada 1,6 dia (conta no fim deste documento).
   - Uma falha isolada, como a do `base-c5` (1 em 10), não acorda ninguém; ela fica no orçamento.
   - Testado: com o provedor inalcançável, o alerta ficou pendente em ~30 s e disparou em ~80 s.
@@ -68,7 +71,7 @@ alerta toca; a descrição de cada alerta no Grafana traz esse roteiro.
   - `authz.filter` longo: OpenFGA; confere `authz_filter_duration_seconds` por `authz_mode`.
 - **Por que esse limite:** 10% é o dobro do orçamento do SLO de latência. Uma janela de 30 min e
   pelo menos 10 tarefas pedem 2 tarefas lentas, e não uma só: uma chamada lenta isolada do
-  provedor (como a de 17,8 s no `base-c1`) não deve tocar. Medido: 0 de 29 passaram de 30 s.
+  provedor (como a de 17,8 s no `base-c1`) não deve tocar. Medido: 2 de 49 passaram de 30 s.
 
 ### 3. Custo por tarefa alto (aviso)
 - **Limite e janela:** custo médio por tarefa acima de US$ 0,0005 na última hora, com pelo menos
@@ -84,10 +87,10 @@ alerta toca; a descrição de cada alerta no Grafana traz esse roteiro.
   - preço: confere `LLM_MODEL` e os preços configurados.
 
   No Tempo, `{ span.agent.cost_usd > 0.001 }` mostra as tarefas caras.
-- **Por que esse limite:** US$ 0,0005 é quase o dobro da média medida (US$ 0,00027) e 1,4 vez a
-  execução mais cara (`base-c1`, US$ 0,00035 por tarefa). Uma tarefa cara isolada não dispara:
-  9 tarefas normais (US$ 0,0002) e 1 como a `m2` (US$ 0,0011) dão US$ 0,00029. Precisa de 4 caras
-  em 10 (US$ 0,00056), ou seja, uma mudança de comportamento, não um caso isolado.
+- **Por que esse limite:** US$ 0,0005 é 1,7 vez a média medida (US$ 0,00029) e 1,4 vez a
+  execução mais cara (`base2-c1`, US$ 0,00037 por tarefa). Uma tarefa cara isolada não dispara:
+  9 tarefas normais (US$ 0,0002) e 1 como a `m2` mais cara (US$ 0,0017) dão US$ 0,00035. Precisam
+  de 3 ou 4 caras em 10, ou seja, uma mudança de comportamento, não um caso isolado.
 
 ## Decisões e armadilhas
 
@@ -107,9 +110,20 @@ alerta toca; a descrição de cada alerta no Grafana traz esse roteiro.
 - **Para onde vai o alerta.** Neste ambiente local não há para onde mandar (e-mail, Slack ou
   pager); o alerta aparece no Grafana. Os rótulos `equipe` e `severidade` são o que uma política
   de notificação usaria para rotear.
-- **Ainda não conferido com dados reais:** os valores das consultas dos alertas 2 e 3. Os dados de
-  métricas anteriores se perderam quando o container `lgtm` foi recriado (agora ele tem volume).
-  Conferir na próxima execução de carga contra o `analyze.py`.
+- **Conferência com dados reais (08/12, `base2-c1` e `base2-c5`, 20 tarefas).** Comparei o valor de
+  cada consulta com o CSV da carga:
+
+  | Alerta | Prometheus | Valor real (CSV) |
+  |---|---|---|
+  | 1 (fração ruim) | 0 | 0 |
+  | 3 (custo médio) | US$ 0,000328 | US$ 0,000323 |
+  | 2 (fração acima de 30 s) | **10,5%** (2 de 19,3) | **10%** (2 de 20) |
+
+  No alerta 2, a consulta perdeu uma tarefa: o agente tinha acabado de reiniciar, a série das
+  tarefas ok nasceu dentro da janela, e o `increase()` não viu a primeira, a mesma armadilha do
+  contador de falhas. Com isso, o alerta ficou pendente com 10% reais, quando o limite é mais de
+  10%. A perda só acontece logo depois de um reinício; com o agente rodando há mais de 30 min, não.
+  Correção, com mais tempo: um contador de tarefas lentas que nasce em zero, como o de falhas.
 
 ## Demonstração do alerta 1 (sem gastar cota do modelo)
 
