@@ -83,7 +83,7 @@ python analysis/compare.py results/authz-seq-c1.csv results/authz-batch-c1.csv
 
 - O `--no-deps` impede que o `run` recrie a `search-api` com a configuração padrão no meio da medição.
 - O `compare.py` gera `results/improvement.md`. Além do tempo, ele confere três coisas: que as respostas foram idênticas nos dois modos (hash do resultado de cada busca), que o modo de cada execução é o que o trace diz e que nenhum span se perdeu.
-- Para medir o custo da própria telemetria, desligue os traces de um serviço com `OTEL_TRACES_SAMPLER=always_off docker compose up -d search-api`.
+- Para medir o custo da própria telemetria, desligue os traces de um serviço com `OTEL_TRACES_SAMPLER=always_off docker compose up -d search-api`. Medido em 04/12 com as mesmas 14 buscas (`results/notrace-*.csv` × `results/authz-*-c1.csv`): no modo `sequential`, em que cada checagem vira um span, os traces custam cerca de 10% (p50 de 1.136 ms com traces e 1.025 ms sem); no modo `batch`, a diferença fica dentro do ruído (132 ms com traces e 153 ms sem).
 
 ### SLOs e alertas
 

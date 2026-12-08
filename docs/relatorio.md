@@ -50,7 +50,7 @@ em ordem A-B-B-A (`results/improvement.md`):
 |---|---|---|
 | Busca: p50 com 1 / 5 ao mesmo tempo | 1.136 / 1.294 ms | 132 / 449 ms |
 | Pedidos ao OpenFGA por busca | 340 | 7,4 |
-| Dados de trace por tarefa do agente | ~460 spans, ~410 KB | 16 spans, 22 KB |
+| Telemetria por tarefa do agente | ~460 spans, ~410 KB; ~10% do tempo da busca | 16 spans, 22 KB; sem custo medível |
 
 As 560 respostas foram idênticas nos dois modos. Na tarefa inteira (`base-c5` × `after-c5`, mesmo
 dia), a autorização caiu de 1,54 para 0,39 s em média; o p90 não mudou, porque é do modelo. **O que
